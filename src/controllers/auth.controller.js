@@ -3,28 +3,49 @@ import supabase from '../utils/supabaseClient.js';
 
 export const register = async (req, res) => {
   try {
-    const { username, password } = req.body;
+    const { full_name, nim, email, university, major, password, confirm_password } = req.body;
 
-    // Cek apakah user sudah ada
-    const { data: existingUser } = await supabase
+    // Validasi sederhana
+    if (password !== confirm_password) {
+      return res.status(400).json({ message: 'Password dan ulangi password tidak cocok' });
+    }
+
+    if (!full_name || !nim || !email || !university || !major || !password) {
+      return res.status(400).json({ message: 'Semua field harus diisi' });
+    }
+
+    // Cek apakah user sudah ada berdasarkan NIM atau email
+    const { data: existingUser, error: selectError } = await supabase
       .from('users')
       .select('*')
-      .eq('username', username)
+      .or('nim.eq.' + nim + ',email.eq.' + email)
       .single();
 
+    if (selectError && selectError.code !== 'PGRST116') {
+      // PGRST116 berarti tidak ditemukan, bisa diabaikan
+      throw selectError;
+    }
+
     if (existingUser) {
-      return res.status(400).json({ message: 'User already exists' });
+      return res.status(400).json({ message: 'NIM atau email sudah terdaftar' });
     }
 
     // Hash password
     const hashedPassword = await bcrypt.hash(password, 10);
 
     // Simpan ke Supabase
-    const { error } = await supabase
+    const { error: insertError } = await supabase
       .from('users')
-      .insert([{ username, password: hashedPassword }]);
+      .insert([{
+        full_name,
+        nim,
+        email,
+        university,
+        major,
+        password: hashedPassword
+      }]);
 
-    if (error) throw error;
+    if (insertError) throw insertError;
 
     res.status(201).json({ message: 'User registered successfully' });
   } catch (err) {
@@ -34,44 +55,90 @@ export const register = async (req, res) => {
 
 export const login = async (req, res) => {
   try {
-    const { username, password } = req.body;
+    const { email, password } = req.body;
 
-    // Ambil user dari Supabase
+    // Ambil user dari Supabase berdasarkan email
     const { data: user, error } = await supabase
       .from('users')
       .select('*')
-      .eq('username', username)
+      .eq('email', email)
       .single();
 
     if (error || !user) {
-      return res.status(400).json({ message: 'Invalid username or password' });
+      return res.status(400).json({ message: 'Email atau password salah' });
     }
 
-    // const valid = await bcrypt.compare(password, user.password);
-    // if(!valid)
-    if (user.password !== password) {
-      return res.status(400).json({ message: 'Invalid username or password' });
+    // Validasi password menggunakan bcrypt
+    const valid = await bcrypt.compare(password, user.password);
+    if (!valid) {
+      return res.status(400).json({ message: 'Email atau password salah' });
     }
 
     // Simpan session
-    req.session.userId = user.id;
-    req.session.username = user.username;
 
-    res.json({ message: 'Login successful', user: { username: user.username } });
+    const ssn = { userId: user.id, nim: user.nim, email: user.email, fullName: user.full_name };
+    const expireTime = new Date(Date.now() + 2 * 60 * 60 * 1000); 
+    const { error: sessErr } = await supabase
+    .from('session')
+    .insert([{ sid: user.nim, sess: ssn, expire: expireTime }]);
+
+    if (sessErr) return res.status(500).json({ error: sessErr.message });
+
+    res.json({
+      message: 'Login successful',
+      user: {
+        id: user.id,
+        nim: user.nim,
+        email: user.email,
+        full_name: user.full_name
+      }
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 };
 
-export const logout = (req, res) => {
-  req.session.destroy(err => {
-    if (err) return res.status(500).json({ error: 'Failed to logout' });
-    res.clearCookie('connect.sid');
-    res.json({ message: 'Logout successful' });
-  });
+export const logout = async (req, res) => {
+  try {
+    const { nim } = req.body; // ambil user.id dari body
+
+    if (!nim) {
+      return res.status(400).json({ error: 'nim wajib dikirim' });
+    }
+
+    // Cek apakah ada session dengan sid = nim
+    const { data, error } = await supabase
+      .from('session')
+      .select('sid')
+      .eq('sid', nim)
+      .limit(1);
+
+    if (error) {
+      return res.status(500).json({ error: error.message });
+    }
+
+    // Jika tidak ada session ditemukan
+    if (data.length === 0) {
+      return res.status(404).json({ error: 'Session tidak ditemukan untuk user ini' });
+    }
+
+    // Hapus session
+    const { error: delErr } = await supabase
+      .from('session')
+      .delete()
+      .eq('sid', nim);
+
+    if (delErr) {
+      return res.status(500).json({ error: delErr.message });
+    }
+
+    res.json({ message: 'Logout berhasil, session dihapus' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 };
 
-export const profile = async (req, res) => {
+export const profile = (req, res) => {
   if (!req.session.userId) {
     return res.status(401).json({ message: 'Unauthorized' });
   }
@@ -80,7 +147,9 @@ export const profile = async (req, res) => {
     message: 'Authenticated',
     user: {
       id: req.session.userId,
-      username: req.session.username
+      nim: req.session.nim, 
+      email: req.session.email,
+      full_name: req.session.fullName
     }
   });
 };
