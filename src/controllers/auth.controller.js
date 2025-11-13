@@ -47,8 +47,9 @@ export const login = async (req, res) => {
       return res.status(400).json({ message: 'Invalid username or password' });
     }
 
-    const valid = await bcrypt.compare(password, user.password);
-    if (!valid) {
+    // const valid = await bcrypt.compare(password, user.password);
+    // if(!valid)
+    if (user.password !== password) {
       return res.status(400).json({ message: 'Invalid username or password' });
     }
 
